@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EstatesAI | House Price Estimation</title>
+    <!-- Use Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <!-- Include Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+    <div class="app-container">
+        <!-- Header -->
+        <header>
+            <div class="logo">
+                <div class="logo-icon"></div>
+                <h1>EstatesAI</h1>
+            </div>
+            <p class="subtitle">Intelligent Property Valuation</p>
+        </header>
+
+        <main class="dashboard">
+            <!-- Input Form Section -->
+            <section class="card form-section">
+                <h2>Property Details</h2>
+                <form id="prediction-form">
+                    <div class="form-group">
+                        <label for="Area_sqft">Area (sqft)</label>
+                        <input type="number" id="Area_sqft" name="Area_sqft" min="100" required placeholder="e.g. 2500">
+                    </div>
+
+                    <div class="form-group">
+                        <label for="Rooms">Number of Rooms</label>
+                        <input type="number" id="Rooms" name="Rooms" min="1" step="1" required placeholder="e.g. 4">
+                    </div>
+
+                    <div class="form-group">
+                        <label for="Location_Rating">Location Rating (1-10)</label>
+                        <input type="number" id="Location_Rating" name="Location_Rating" min="1" max="10" step="1" required placeholder="e.g. 8">
+                        <span class="tooltip">10 = Premium Area, 1 = Remote Area</span>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="Property_Age">Property Age (Years)</label>
+                        <input type="number" id="Property_Age" name="Property_Age" min="0" step="1" required placeholder="e.g. 15">
+                        <span class="tooltip">0 = Brand New</span>
+                    </div>
+
+                    <button type="submit" class="btn-primary" id="submit-btn">
+                        <span>Estimate Value</span>
+                        <div class="loader hidden" id="btn-loader"></div>
+                    </button>
+                </form>
+            </section>
+
+            <!-- Results Section -->
+            <section class="card results-section hidden" id="results-section">
+                <h2>Valuation Results</h2>
+                
+                <div class="price-container">
+                    <p class="price-label">Estimated Market Value</p>
+                    <div class="price-value" id="price-value">$0</div>
+                </div>
+
+                <div class="feature-importance-container">
+                    <h3>Value Breakdown (SHAP Explanations)</h3>
+                    <p class="chart-desc">How each feature drove the price away from the baseline average.</p>
+                    <div class="chart-wrapper">
+                        <canvas id="shapChart"></canvas>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <script>
+        let shapChartInstance = null;
+
+        document.getElementById('prediction-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            
+            const btn = document.getElementById('submit-btn');
+            const loader = document.getElementById('btn-loader');
+            const resultsSection = document.getElementById('results-section');
+            const btnText = btn.querySelector('span');
+
+            // UI State loading
+            btnText.textContent = "Calculating...";
+            loader.classList.remove('hidden');
+            btn.disabled = true;
+
+            // Gather data
+            const formData = new FormData(e.target);
+            const data = Object.fromEntries(formData.entries());
+
+            try {
+                const response = await fetch('/predict', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(data)
+                });
+                
+                const result = await response.json();
+                
+                if (result.error) {
+                    alert('Error: ' + result.error);
+                } else {
+                    updateResults(result);
+                    resultsSection.classList.remove('hidden');
+                    // smooth scroll to results
+                    if(window.innerWidth <= 768) {
+                        resultsSection.scrollIntoView({behavior: "smooth"});
+                    }
+                }
+            } catch (err) {
+                alert('Request failed: ' + err);
+            } finally {
+                // Restore UI
+                btnText.textContent = "Estimate Value";
+                loader.classList.add('hidden');
+                btn.disabled = false;
+            }
+        });
+
+        function updateResults(result) {
+            // Format Price
+            const formatter = new Intl.NumberFormat('en-US', {
+                style: 'currency',
+                currency: 'USD',
+                maximumFractionDigits: 0
+            });
+            
+            document.getElementById('price-value').textContent = formatter.format(result.predicted_price);
+            
+            // Update Chart
+            updateChart(result.feature_importance);
+        }
+
+        function updateChart(importanceData) {
+            const ctx = document.getElementById('shapChart').getContext('2d');
+            
+            const labels = importanceData.map(d => d.feature.replace('_', ' '));
+            const values = importanceData.map(d => d.value);
+            // Green for increasing value (positive), Red for decreasing value (negative)
+            const bgColors = values.map(v => v > 0 ? 'rgba(16, 185, 129, 0.8)' : 'rgba(239, 68, 68, 0.8)');
+            const borderColors = values.map(v => v > 0 ? 'rgb(16, 185, 129)' : 'rgb(239, 68, 68)');
+
+            if (shapChartInstance) {
+                shapChartInstance.destroy();
+            }
+
+            // Global Chart config for dark theme
+            Chart.defaults.color = '#9ca3af';
+            Chart.defaults.font.family = '"Plus Jakarta Sans", sans-serif';
+
+            shapChartInstance = new Chart(ctx, {
+                type: 'bar',
+                data: {
+                    labels: labels,
+                    datasets: [{
+                        label: 'Value Impact ($)',
+                        data: values,
+                        backgroundColor: bgColors,
+                        borderColor: borderColors,
+                        borderWidth: 1,
+                        borderRadius: 4
+                    }]
+                },
+                options: {
+                    indexAxis: 'y',
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        legend: { display: false },
+                        tooltip: {
+                            callbacks: {
+                                label: function(context) {
+                                    let val = context.raw;
+                                    let formatter = new Intl.NumberFormat('en-US', {
+                                        style: 'currency',
+                                        currency: 'USD',
+                                        maximumFractionDigits: 0
+                                    });
+                                    let effect = val > 0 ? 'Adds' : 'Subtracts';
+                                    return `${effect} ${formatter.format(Math.abs(val))} to Value`;
+                                }
+                            }
+                        }
+                    },
+                    scales: {
+                        x: {
+                            grid: { color: 'rgba(255, 255, 255, 0.05)' },
+                            title: { display: true, text: 'Price Impact ($)' },
+                            ticks: {
+                                callback: function(value, index, values) {
+                                    if(Math.abs(value) >= 1000) {
+                                        return '$' + (value / 1000) + 'k';
+                                    }
+                                    return '$' + value;
+                                }
+                            }
+                        },
+                        y: {
+                            grid: { display: false }
+                        }
+                    }
+                }
+            });
+        }
+    </script>
+</body>
+</html>
